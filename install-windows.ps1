@@ -119,6 +119,14 @@ try {
   Write-Warning "Relance ce script via clic droit > 'Executer en tant qu'administrateur' pour activer le lancement automatique."
 }
 
+# --- 6b. Raccourcis dans le menu Demarrer (arreter / demarrer le player) ------
+EcrireEtape "Raccourcis dans le menu Demarrer"
+try {
+  & (Join-Path $dossier 'creer-raccourcis.ps1')
+} catch {
+  Write-Warning "Raccourcis non crees : $($_.Exception.Message)"
+}
+
 # --- 7. Lancement immediat ----------------------------------------------------
 if ($tacheCreee) {
   $reponse = Read-Host "`nLancer le player maintenant ? (o/N)"
@@ -139,6 +147,6 @@ Write-Host "Installation terminee." -ForegroundColor Green
 Write-Host "Pour un vrai kiosque (demarrage sans intervention), configure la connexion"
 Write-Host "automatique de session Windows : netplwiz, puis decoche la case de mot de passe."
 Write-Host ""
-Write-Host "Pour arreter le player : Stop-ScheduledTask -TaskName $nomTache, puis fermer"
-Write-Host "les processus node.exe / chrome.exe / vlc.exe restants (Gestionnaire des taches)."
+Write-Host "Pour arreter le player : touche Windows, tapez 'arreter', Entree"
+Write-Host "(raccourci 'Arreter le player Spotlook', ou double-clic sur arreter.bat)."
 Write-Host "Pour desinstaller la tache planifiee : Unregister-ScheduledTask -TaskName $nomTache"
