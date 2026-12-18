@@ -66,6 +66,8 @@ const config = {
   vlcPath:             CHEMINS_VLC[plateforme],
   logLevel:            process.env.LOG_LEVEL || 'info',
   chromiumDebugPort:   parseInt(process.env.CHROMIUM_DEBUG_PORT || '9333'),
+  // Heure de la relance de nuit de Chromium (0-23) ; -1 pour ne jamais relancer
+  chromiumRelanceHeure: parseInt(process.env.CHROMIUM_RELANCE_HEURE ?? '4'),
   reconnectIntervalMs: parseInt(process.env.RECONNECT_INTERVAL_S || '60') * 1000,
   texte: {
     fond:       process.env.TEXT_BG_COLOR    || '#000000',

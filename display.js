@@ -28,6 +28,13 @@ let descripteurVlc      = null;
 // Dernière URL affichée dans Chromium (null si inconnue, ex. après une relance) —
 // permet de ne pas recharger inutilement la page d'attente toutes les 30s.
 let urlChromiumAffichee = null;
+// Dernière URL demandée à Chromium : rouverte directement si Chromium doit être
+// relancé (plantage, surveillance, relance de nuit), au lieu de la page de démarrage.
+let derniereUrlDemandee = null;
+// Heure du lancement de Chromium (relance de nuit si ouvert depuis longtemps)
+let debutChromium  = 0;
+// Vrai pendant qu'une vidéo VLC est affichée par-dessus Chromium
+let videoEnCours   = false;
 let cdpWs          = null;
 let cdpCibleId     = null;
 let cdpProchainId  = 1;
@@ -65,6 +72,28 @@ const ARGS_VLC_BASE = [
   '--no-repeat',
   '--play-and-exit',
 ];
+
+// Windows : sans --no-crashdump, VLC qui a planté une fois affiche à CHAQUE lancement
+// suivant la fenêtre « VLC crash reporting » (rapport resté dans
+// %APPDATA%\vlc\crashdump) et ne lit plus rien. Vérifié avec VLC 3.0.21.
+// Option propre à vlc.exe sous Windows : VLC Linux la refuserait et ne démarrerait pas.
+function argsVlcPlateforme() {
+  return estVlcWindows() ? ['--no-crashdump', ...ARGS_VLC_BASE] : ARGS_VLC_BASE;
+}
+
+function estVlcWindows() {
+  return estExecutableWindows(config.vlcPath) || config.plateforme === 'windows';
+}
+
+// Supprime les rapports de plantage de VLC (en plus de --no-crashdump, au cas où
+// une version de VLC ne connaîtrait pas l'option).
+function viderCrashdumpVlc() {
+  if (!process.env.APPDATA) return; // Windows natif uniquement
+  const dossier = path.join(process.env.APPDATA, 'vlc', 'crashdump');
+  try {
+    for (const f of fs.readdirSync(dossier)) fs.rmSync(path.join(dossier, f), { force: true, recursive: true });
+  } catch { /* dossier absent */ }
+}
 
 // ── Traduction de chemins WSL → Windows ─────────────────────────────────
 // Cas particulier : Node tourne dans WSL mais pointe vers un binaire Windows
@@ -181,6 +210,7 @@ function dossierProfilChromium() {
 function tuerVlc() {
   descripteurVlc?.tuer();
   descripteurVlc = null;
+  videoEnCours = false;
 
   // Balayage large en plus du kill cible : si VLC a crashe, sa fenetre "crash
   // reporting" (un process a part, jamais suivi par descripteurVlc) resterait
@@ -195,8 +225,10 @@ function tuerVlc() {
 
 function afficherVideo(filename) {
   tuerVlc();
+  viderCrashdumpVlc();
   const fichier = cheminPourVlc(cache.cheminMedia(filename));
-  const argsVlc = [...ARGS_VLC_BASE, fichier];
+  const argsVlc = [...argsVlcPlateforme(), fichier];
+  videoEnCours = true;
 
   logger.debug(`Lancement : ${config.vlcPath} ${argsVlc.join(' ')}`);
   descripteurVlc = lancerExecutable(config.vlcPath, argsVlc);
@@ -215,12 +247,17 @@ function pageDemarrage() {
 }
 
 function lancerChromiumPersistant() {
+  // Après une relance, on rouvre directement le dernier contenu (sinon la page de
+  // démarrage resterait affichée jusqu'au média suivant).
+  const urlDepart = derniereUrlDemandee || pageDemarrage();
   const args = [
     ...ARGS_CHROMIUM_BASE,
     `--user-data-dir=${dossierProfilChromium()}`,
     `--remote-debugging-port=${config.chromiumDebugPort}`,
-    pageDemarrage(),
+    urlDepart,
   ];
+  debutChromium = Date.now();
+  urlChromiumAffichee = derniereUrlDemandee;
 
   logger.debug(`Lancement Chromium (persistant) : ${config.chromiumPath} ${args.join(' ')}`);
   descripteurChromium = lancerExecutable(config.chromiumPath, args, {
@@ -322,6 +359,7 @@ function cdpEnvoyer(method, params = {}) {
 }
 
 async function naviguerChromiumPersistant(url) {
+  derniereUrlDemandee = url;
   garantirChromiumDemarre();
   try {
     urlChromiumAffichee = null;
@@ -471,10 +509,82 @@ html,body{width:100%;height:100%;margin:0;background:#000}
   }
 }
 
+// ── Fenêtres d'erreur de Windows ─────────────────────────────────────────
+// Par défaut, un programme qui plante reste ouvert derrière une fenêtre d'erreur
+// (« chrome.exe - Erreur d'application ») jusqu'à ce qu'on clique : le player ne
+// voit pas l'arrêt et ne relance rien. DontShowUI (compte de l'utilisateur, sans
+// droits administrateur) fait fermer le programme tout de suite. L'installeur règle
+// en plus ErrorMode pour toute la machine.
+function couperFenetresErreurWindows() {
+  if (os.platform() !== 'win32') return;
+  const r = spawnSync('reg.exe', ['add', 'HKCU\\Software\\Microsoft\\Windows\\Windows Error Reporting',
+    '/v', 'DontShowUI', '/t', 'REG_DWORD', '/d', '1', '/f'], { stdio: 'ignore', windowsHide: true });
+  if (r.status !== 0) logger.warn('Impossible de couper les fenêtres d\'erreur de Windows (DontShowUI)');
+}
+
+// ── Surveillance de Chromium et relance de nuit (mode persistant) ─────────
+
+const INTERVALLE_SURVEILLANCE_MS = 60_000;
+const DELAI_DEMARRAGE_CHROMIUM_MS = 60_000; // laisse Chromium démarrer avant de le juger
+const ECHECS_AVANT_RELANCE = 2;
+const DUREE_MIN_AVANT_RELANCE_NUIT_MS = 20 * 3600_000;
+let echecsSurveillance = 0;
+let relanceEnCours = false;
+
+// Ferme Chromium (et une éventuelle fenêtre d'erreur Windows restée ouverte) ;
+// sa fin déclenche la relance automatique (onExit de lancerChromiumPersistant).
+function relancerChromium(raison) {
+  if (relanceEnCours || !descripteurChromium) return;
+  relanceEnCours = true;
+  echecsSurveillance = 0;
+  logger.warn(`Relance de Chromium : ${raison}`);
+  fermerCdp();
+  descripteurChromium.tuer();
+  if (os.platform() === 'win32') {
+    try { spawnSync('taskkill.exe', ['/F', '/IM', 'WerFault.exe'], { stdio: 'ignore', windowsHide: true }); } catch { /* ignore */ }
+  }
+  setTimeout(() => { relanceEnCours = false; }, 10_000);
+}
+
+// Chromium planté, figé, ou page plantée : il ne répond plus à une question simple.
+async function surveillerChromium() {
+  if (!descripteurChromium || relanceEnCours) return;
+  if (Date.now() - debutChromium < DELAI_DEMARRAGE_CHROMIUM_MS) return;
+  const debutVerifie = debutChromium;
+  try {
+    await cdpEnvoyer('Runtime.evaluate', { expression: '1+1', returnByValue: true });
+    echecsSurveillance = 0;
+  } catch (err) {
+    // Chromium relancé entre-temps (relance de nuit…) : pas un échec
+    if (relanceEnCours || debutChromium !== debutVerifie) return;
+    echecsSurveillance++;
+    logger.warn(`Chromium ne répond pas (${echecsSurveillance}/${ECHECS_AVANT_RELANCE}) : ${err.message}`);
+    if (echecsSurveillance >= ECHECS_AVANT_RELANCE) {
+      echecsSurveillance = 0;
+      relancerChromium('ne répond plus');
+    }
+  }
+}
+
+// Une fois par nuit (heure CHROMIUM_RELANCE_HEURE, 4 h par défaut), Chromium ouvert
+// depuis plus de 20 h est relancé pour libérer sa mémoire — jamais pendant une vidéo
+// (le nouveau Chromium passerait par-dessus VLC).
+function relanceDeNuitSiBesoin(maintenant = new Date()) {
+  if (config.chromiumRelanceHeure < 0 || !descripteurChromium || videoEnCours) return;
+  if (maintenant.getHours() !== config.chromiumRelanceHeure) return;
+  if (Date.now() - debutChromium < DUREE_MIN_AVANT_RELANCE_NUIT_MS) return;
+  relancerChromium('relance de nuit (libère la mémoire)');
+}
+
 // Prépare Chromium dès le démarrage du player (mode persistant uniquement — en mode
 // relance il n'y a rien à préchauffer, chaque média relance son propre process).
 function initialiser() {
-  if (!estWslVersChromiumWindows()) garantirChromiumDemarre();
+  couperFenetresErreurWindows();
+  viderCrashdumpVlc();
+  if (!estWslVersChromiumWindows()) {
+    garantirChromiumDemarre();
+    setInterval(() => { surveillerChromium(); relanceDeNuitSiBesoin(); }, INTERVALLE_SURVEILLANCE_MS);
+  }
 }
 
 // Arrêt propre des processus (VLC ponctuel + Chromium) — utilisé à l'arrêt du player.

@@ -67,6 +67,22 @@ if (-not (Test-Path $cheminVlc)) {
   ProposerInstallViaWinget 'VideoLAN.VLC' 'VLC' | Out-Null
 }
 
+# --- 3b. Pas de fenetre d'erreur Windows ---------------------------------------
+# Sans ce reglage, Chrome ou VLC qui plante reste bloque derriere une fenetre
+# d'erreur (clic OK attendu) et le player ne peut pas le relancer.
+# DontShowUI : pas de fenetre "a cesse de fonctionner" (rapport d'erreur Windows).
+# ErrorMode = 2 : pas de fenetre "Erreur d'application" ; l'erreur va dans
+# l'observateur d'evenements. Le player regle aussi DontShowUI pour l'utilisateur.
+EcrireEtape "Desactivation des fenetres d'erreur de Windows"
+try {
+  New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting' -Force | Out-Null
+  Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting' -Name 'DontShowUI' -Value 1 -Type DWord
+  Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Windows' -Name 'ErrorMode' -Value 2 -Type DWord
+  Write-Host "Fenetres d'erreur desactivees (pris en compte au prochain redemarrage du PC)." -ForegroundColor Green
+} catch {
+  Write-Warning "Reglage impossible : $($_.Exception.Message) (PowerShell doit etre en administrateur)."
+}
+
 # --- 4. Dependances npm --------------------------------------------------------
 EcrireEtape "Installation des dependances npm"
 npm install --omit=dev
