@@ -31,6 +31,9 @@ let syncEnCours      = false;
 let contenuActuel    = null;
 let serveurJoignable = true;
 let timerRetry       = null;
+// Empreinte du dernier planning reçu : la boucle de diffusion n'est relancée que
+// s'il a changé (sinon la vidéo en cours était coupée à chaque synchronisation).
+let empreintePlanning = null;
 
 async function demarrer() {
   logger.info(`=== Spotlook Player ${config.playerVersion} démarré ===`);
@@ -51,14 +54,19 @@ async function demarrer() {
   setInterval(envoyerHeartbeat, INTERVALLE_HEARTBEAT_MS);
 
   setInterval(async () => {
-    if (!syncEnCours) { await synchroniser(); relancerBoucle(); }
+    if (syncEnCours) return;
+    if (await synchroniser()) {
+      logger.info('Planning modifié — reprise de la diffusion au début');
+      relancerBoucle();
+    }
   }, INTERVALLE_SYNC_MS);
 
   relancerBoucle();
 }
 
+// Synchronise le planning ; renvoie vrai s'il a changé depuis la dernière fois.
 async function synchroniser() {
-  if (syncEnCours) return;
+  if (syncEnCours) return false;
   syncEnCours = true;
   try {
     let data;
@@ -85,7 +93,7 @@ async function synchroniser() {
         demarrerRetry();
         itemsActifs = [];
         enVeilleActuel = false;
-        return;
+        return noterPlanning();
       }
     }
 
@@ -94,11 +102,21 @@ async function synchroniser() {
     // En arrière-plan : ne bloque pas les synchronisations suivantes (planning,
     // heures de veille) pendant le téléchargement d'une grosse vidéo.
     if (itemsActifs.length > 0) sync.lancerTelechargements(itemsActifs);
+    return noterPlanning();
   } catch (err) {
     logger.error(`Erreur synchronisation : ${err.message}`);
+    return false;
   } finally {
     syncEnCours = false;
   }
+}
+
+// Compare le planning courant au précédent (contenus, durées, ordre, veille).
+function noterPlanning() {
+  const empreinte = JSON.stringify({ items: itemsActifs, enVeille: enVeilleActuel });
+  const change = empreinte !== empreintePlanning;
+  empreintePlanning = empreinte;
+  return change;
 }
 
 // Redémarrage du PC demandé depuis le portail (Écrans > Redémarrer). Windows
@@ -135,8 +153,7 @@ function demarrerRetry() {
   logger.info(`Reconnexion automatique toutes les ${config.reconnectIntervalMs / 1000}s`);
   timerRetry = setInterval(async () => {
     logger.info('Tentative de reconnexion au serveur…');
-    await synchroniser();
-    if (serveurJoignable) relancerBoucle();
+    if (await synchroniser() && serveurJoignable) relancerBoucle();
   }, config.reconnectIntervalMs);
 }
 
