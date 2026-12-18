@@ -163,6 +163,7 @@ Write-Host "Installation terminee." -ForegroundColor Green
 Write-Host "Pour un vrai kiosque (demarrage sans intervention), configure la connexion"
 Write-Host "automatique de session Windows : netplwiz, puis decoche la case de mot de passe."
 Write-Host ""
-Write-Host "Pour arreter le player : touche Windows, tapez 'arreter', Entree"
+Write-Host "Pour arreter le player : Ctrl + Maj + Q (meme si une video occupe l'ecran),"
+Write-Host "ou touche Windows, tapez 'arreter', Entree"
 Write-Host "(raccourci 'Arreter le player Spotlook', ou double-clic sur arreter.bat)."
 Write-Host "Pour desinstaller la tache planifiee : Unregister-ScheduledTask -TaskName $nomTache"

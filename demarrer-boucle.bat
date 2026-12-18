@@ -5,6 +5,11 @@ rem (decoupe automatiquement, cf. logger.js) ; seuls les messages de plantage
 rem arrivent ici, dans player-crash.log (limite a 1 Mo, une archive).
 cd /d %~dp0
 
+rem Raccourci clavier Ctrl + Maj + Q pour arreter le player, meme quand VLC ou
+rem Chrome occupe tout l'ecran (cf. raccourci-arret.ps1). Lance une seule fois,
+rem sans fenetre ; s'il tourne deja, le nouveau s'arrete tout seul.
+start "" /b powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0raccourci-arret.ps1"
+
 rem Laisse Windows finir de demarrer (pilote graphique, ecran branche en HDMI,
 rem etc.) avant le tout premier lancement - un lancement immediat au reboot
 rem peut faire planter VLC/Chrome si le sous-systeme graphique n'est pas
