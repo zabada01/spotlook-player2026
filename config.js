@@ -68,6 +68,10 @@ const config = {
   chromiumDebugPort:   parseInt(process.env.CHROMIUM_DEBUG_PORT || '9333'),
   // Heure de la relance de nuit de Chromium (0-23) ; -1 pour ne jamais relancer
   chromiumRelanceHeure: parseInt(process.env.CHROMIUM_RELANCE_HEURE ?? '4'),
+  // Mise à jour automatique depuis GitHub (au démarrage et chaque nuit) : MISE_A_JOUR_AUTO=0 la coupe ;
+  // MISE_A_JOUR_HEURE (0-23, 4 h par défaut) : heure de la vérification de nuit, -1 pour ne pas la faire
+  miseAJourAuto:       !['0', 'false', 'non'].includes(String(process.env.MISE_A_JOUR_AUTO ?? '1').toLowerCase()),
+  miseAJourHeure:      parseInt(process.env.MISE_A_JOUR_HEURE ?? '4'),
   reconnectIntervalMs: parseInt(process.env.RECONNECT_INTERVAL_S || '60') * 1000,
   texte: {
     fond:       process.env.TEXT_BG_COLOR    || '#000000',

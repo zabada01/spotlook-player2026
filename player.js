@@ -8,6 +8,7 @@
  *  4. Diffuse les items en boucle selon leur durée
  *  5. Écoute les notifications WS pour déclencher une re-sync immédiate
  *  6. Envoie un heartbeat toutes les 60s
+ *  7. Se met à jour depuis GitHub au démarrage et chaque nuit (miseajour.js)
  */
 
 require('dotenv').config();
@@ -17,6 +18,7 @@ const display = require('./display');
 const ws      = require('./ws');
 const logger  = require('./logger');
 const config  = require('./config');
+const miseajour = require('./miseajour');
 const { spawn } = require('child_process');
 
 const INTERVALLE_HEARTBEAT_MS = 60_000;
@@ -37,6 +39,11 @@ let empreintePlanning = null;
 
 async function demarrer() {
   logger.info(`=== Spotlook Player ${config.playerVersion} démarré ===`);
+
+  // Nouvelle version sur GitHub : installée avant de lancer l'affichage, puis relance
+  const maj = await miseajour.verifier('démarrage');
+  if (maj) return appliquerMiseAJour(maj);
+
   cache.initialiser();
   display.initialiser();
 
@@ -61,7 +68,24 @@ async function demarrer() {
     }
   }, INTERVALLE_SYNC_MS);
 
+  miseajour.planifierNuit(appliquerMiseAJour);
+
   relancerBoucle();
+}
+
+// Nouvelle version installée : le player s'arrête et demarrer-boucle.bat le relance
+// 5 s plus tard sur la nouvelle version. Si les fichiers de lancement ont changé
+// (boucle, raccourci Ctrl + Maj + Q), le PC redémarre pour les remettre en service.
+function appliquerMiseAJour({ redemarrerPC: pcARedemarrer }) {
+  if (pcARedemarrer) {
+    logger.warn('Mise à jour : fichiers de lancement modifiés — redémarrage du PC');
+    redemarrerPC();
+    // Windows redémarre dans 10 s ; si le redémarrage échoue, relance du player quand même
+    setTimeout(arreter, 30_000);
+    return;
+  }
+  logger.info('Mise à jour : relance du player sur la nouvelle version…');
+  arreter();
 }
 
 // Synchronise le planning ; renvoie vrai s'il a changé depuis la dernière fois.
