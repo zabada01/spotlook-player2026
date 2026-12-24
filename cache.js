@@ -5,6 +5,8 @@ const config = require('./config');
 const FICHIER_SCHEDULE = path.join(config.cacheDir, 'schedule.json');
 const DOSSIER_MEDIAS   = path.join(config.cacheDir, 'media');
 const TTL_SCHEDULE_MS  = 24 * 3600 * 1000; // 24h
+// Contenu de panne du groupe : gardé sans limite de temps (diffusé quand il n'y a plus de planning)
+const FICHIER_PANNE    = path.join(config.cacheDir, 'panne.json');
 
 function initialiser() {
   fs.mkdirSync(config.cacheDir,  { recursive: true });
@@ -30,6 +32,22 @@ function scheduleValide() {
   const s = chargerSchedule();
   if (!s || !s._cachedAt) return false;
   return (Date.now() - s._cachedAt) < TTL_SCHEDULE_MS;
+}
+
+// ── Contenu de panne ─────────────────────────────────────
+
+// panne : { id, type, filename, nom } ou null (pas de contenu de panne pour ce groupe)
+function sauvegarderPanne(panne) {
+  if (!panne) { fs.rmSync(FICHIER_PANNE, { force: true }); return; }
+  fs.writeFileSync(FICHIER_PANNE, JSON.stringify(panne, null, 2));
+}
+
+function chargerPanne() {
+  try {
+    return JSON.parse(fs.readFileSync(FICHIER_PANNE, 'utf8'));
+  } catch {
+    return null;
+  }
 }
 
 // ── Médias ───────────────────────────────────────────────
@@ -100,6 +118,7 @@ function nettoyerMediasObsoletes(filenamesActifs) {
 module.exports = {
   initialiser,
   sauvegarderSchedule, chargerSchedule, scheduleValide,
+  sauvegarderPanne, chargerPanne,
   cheminMedia, mediaExiste,
   cheminPartiel, taillePartielle, supprimerPartiel, finaliserMedia,
   listerMediasCaches, nettoyerMediasObsoletes,

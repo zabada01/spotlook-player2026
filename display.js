@@ -35,6 +35,12 @@ let derniereUrlDemandee = null;
 let debutChromium  = 0;
 // Vrai pendant qu'une vidéo VLC est affichée par-dessus Chromium
 let videoEnCours   = false;
+// Vidéo affichée et lue en boucle (contenu de panne) : pas de relance toutes les 30 s
+let videoEnBoucle  = null;
+// Contenu de panne du groupe ({ id, type, filename, nom }) ou null : page panne.htm
+let contenuPanne   = null;
+// Contenu de panne précédent, encore affiché pendant le téléchargement du nouveau
+let panneDeSecours = null;
 let cdpWs          = null;
 let cdpCibleId     = null;
 let cdpProchainId  = 1;
@@ -211,6 +217,7 @@ function tuerVlc() {
   descripteurVlc?.tuer();
   descripteurVlc = null;
   videoEnCours = false;
+  videoEnBoucle = null;
 
   // Balayage large en plus du kill cible : si VLC a crashe, sa fenetre "crash
   // reporting" (un process a part, jamais suivi par descripteurVlc) resterait
@@ -223,15 +230,33 @@ function tuerVlc() {
   }
 }
 
-function afficherVideo(filename) {
+// boucle : vidéo relue sans fin (contenu de panne), au lieu de s'arrêter à la fin.
+function afficherVideo(filename, { boucle = false } = {}) {
   tuerVlc();
   viderCrashdumpVlc();
   const fichier = cheminPourVlc(cache.cheminMedia(filename));
-  const argsVlc = [...argsVlcPlateforme(), fichier];
+  const options = boucle
+    ? [...argsVlcPlateforme().filter((a) => a !== '--no-repeat' && a !== '--play-and-exit'), '--loop']
+    : argsVlcPlateforme();
+  const argsVlc = [...options, fichier];
   videoEnCours = true;
 
   logger.debug(`Lancement : ${config.vlcPath} ${argsVlc.join(' ')}`);
-  descripteurVlc = lancerExecutable(config.vlcPath, argsVlc);
+  if (!boucle) {
+    descripteurVlc = lancerExecutable(config.vlcPath, argsVlc);
+    return;
+  }
+  videoEnBoucle = filename;
+  // VLC fermé tout seul (plantage) : la boucle de diffusion le relancera au tour suivant
+  const descripteur = lancerExecutable(config.vlcPath, argsVlc, {
+    onExit: () => {
+      if (descripteurVlc !== descripteur) return;
+      descripteurVlc = null;
+      videoEnCours = false;
+      videoEnBoucle = null;
+    },
+  });
+  descripteurVlc = descripteur;
 }
 
 // ── Chromium — mode A : fenêtre persistante pilotée via CDP ─────────────
@@ -428,7 +453,47 @@ async function afficherUrl(url) {
   return afficherDansChromium(url);
 }
 
+// ── Contenu de panne du groupe ───────────────────────────────────────────
+
+// Contenu de panne du groupe, défini par le portail (null : page panne.htm du player).
+function definirContenuPanne(panne) {
+  const nouveau = panne && ['image', 'video'].includes(panne.type) ? panne : null;
+  if (contenuPanne && nouveau && nouveau.filename !== contenuPanne.filename && cache.mediaExiste(contenuPanne.filename)) {
+    panneDeSecours = contenuPanne;
+  }
+  if (!nouveau) panneDeSecours = null;
+  contenuPanne = nouveau;
+}
+
+// Contenu de panne prêt à être diffusé (fichier entièrement téléchargé), sinon null.
+// Pendant le téléchargement d'un nouveau contenu, l'ancien reste à l'écran.
+function panneDisponible() {
+  if (!contenuPanne) return null;
+  if (cache.mediaExiste(contenuPanne.filename)) return contenuPanne;
+  return panneDeSecours && cache.mediaExiste(panneDeSecours.filename) ? panneDeSecours : null;
+}
+
+// Affiche le contenu de panne ; ne fait rien s'il est déjà à l'écran (la boucle de
+// diffusion rappelle cette fonction toutes les 30 s). Renvoie vrai s'il a été (ré)affiché.
+async function afficherContenuPanne(panne) {
+  if (panne.type === 'video') {
+    if (videoEnCours && videoEnBoucle === panne.filename) return false;
+    afficherVideo(panne.filename, { boucle: true });
+    return true;
+  }
+  tuerVlc();
+  const url = urlFichierPourChromium(cache.cheminMedia(panne.filename));
+  if (urlChromiumAffichee === url) return false;
+  await afficherDansChromium(url);
+  return true;
+}
+
 function afficherPanne() {
+  const panne = panneDisponible();
+  if (panne) {
+    logger.warn(`Affichage du contenu de panne du groupe : ${panne.nom || panne.filename}`);
+    return afficherContenuPanne(panne);
+  }
   tuerVlc();
   const urlPanne = urlFichierPourChromium(path.join(__dirname, 'panne.htm'));
   logger.warn(`Affichage page de panne : ${urlPanne}`);
@@ -481,6 +546,15 @@ async function afficherMedia(item) {
 // localement). Pas de rechargement si elle est déjà affichée — la boucle rappelle
 // cette fonction toutes les 30s et relancerait les animations de la page.
 async function afficherEcranAttente() {
+  const panne = panneDisponible();
+  if (panne) {
+    try {
+      if (await afficherContenuPanne(panne)) logger.info(`Aucun contenu à diffuser — contenu de panne du groupe : ${panne.nom || panne.filename}`);
+    } catch (err) {
+      logger.error(`Erreur affichage du contenu de panne : ${err.message}`);
+    }
+    return;
+  }
   tuerVlc();
   const urlPanne = urlFichierPourChromium(path.join(__dirname, 'panne.htm'));
   if (urlChromiumAffichee === urlPanne) return;
@@ -595,4 +669,4 @@ function tuerProcessusActuel() {
   descripteurChromium = null;
 }
 
-module.exports = { initialiser, afficherMedia, afficherEcranAttente, afficherVeille, afficherPanne, tuerProcessusActuel };
+module.exports = { initialiser, afficherMedia, afficherEcranAttente, afficherVeille, afficherPanne, definirContenuPanne, tuerProcessusActuel };

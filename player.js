@@ -36,6 +36,8 @@ let timerRetry       = null;
 // Empreinte du dernier planning reçu : la boucle de diffusion n'est relancée que
 // s'il a changé (sinon la vidéo en cours était coupée à chaque synchronisation).
 let empreintePlanning = null;
+// Contenu de panne du groupe (portail > groupe > Panne), gardé en cache sans limite de temps
+let panneActuelle    = null;
 
 async function demarrer() {
   logger.info(`=== Spotlook Player ${config.playerVersion} démarré ===`);
@@ -45,6 +47,9 @@ async function demarrer() {
   if (maj) return appliquerMiseAJour(maj);
 
   cache.initialiser();
+  // Contenu de panne connu : affiché dès le démarrage si le serveur ne répond pas
+  panneActuelle = cache.chargerPanne();
+  display.definirContenuPanne(panneActuelle);
   display.initialiser();
 
   await synchroniser();
@@ -94,8 +99,10 @@ async function synchroniser() {
   syncEnCours = true;
   try {
     let data;
+    let duServeur = false;
     try {
       data = await sync.obtenirSchedule();
+      duServeur = true;
 
       if (!serveurJoignable) {
         logger.info('Serveur à nouveau joignable — reprise normale');
@@ -123,9 +130,11 @@ async function synchroniser() {
 
     itemsActifs = data?.items || [];
     enVeilleActuel = data?.enVeille || false;
+    // Hors ligne (planning en cache), on garde le contenu de panne déjà connu
+    if (duServeur) noterPanne(data?.panne ?? null);
     // En arrière-plan : ne bloque pas les synchronisations suivantes (planning,
     // heures de veille) pendant le téléchargement d'une grosse vidéo.
-    if (itemsActifs.length > 0) sync.lancerTelechargements(itemsActifs);
+    if (itemsActifs.length > 0 || panneActuelle) sync.lancerTelechargements(itemsActifs, panneActuelle);
     return noterPlanning();
   } catch (err) {
     logger.error(`Erreur synchronisation : ${err.message}`);
@@ -133,6 +142,16 @@ async function synchroniser() {
   } finally {
     syncEnCours = false;
   }
+}
+
+// Nouveau contenu de panne reçu du serveur : mémorisé (cache) et transmis à l'affichage.
+function noterPanne(panne) {
+  const avant = JSON.stringify(panneActuelle);
+  if (JSON.stringify(panne) === avant) return;
+  panneActuelle = panne;
+  try { cache.sauvegarderPanne(panne); } catch (err) { logger.error(`Contenu de panne non mémorisé : ${err.message}`); }
+  display.definirContenuPanne(panne);
+  logger.info(panne ? `Contenu de panne du groupe : ${panne.nom || panne.filename}` : 'Pas de contenu de panne pour ce groupe (page par défaut)');
 }
 
 // Compare le planning courant au précédent (contenus, durées, ordre, veille).
@@ -225,7 +244,7 @@ function diffuserProchain() {
 }
 
 async function envoyerHeartbeat() {
-  await sync.envoyerHeartbeat('online', contenuActuel, sync.etatContenus(itemsActifs));
+  await sync.envoyerHeartbeat('online', contenuActuel, sync.etatContenus(itemsActifs, panneActuelle));
 }
 
 process.on('SIGINT',  arreter);

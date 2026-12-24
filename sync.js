@@ -168,17 +168,18 @@ const echecs = new Set();          // filenames dont le dernier essai a échoué
 // synchronisation du planning (une grosse vidéo sur réseau lent peut prendre
 // des heures) : les items deviennent diffusables au fil des téléchargements.
 // Un appel pendant qu'un lot est en cours est mémorisé et traité ensuite.
-function lancerTelechargements(items) {
-  itemsEnAttente = items;
+// panne : contenu de panne du groupe (téléchargé après les médias du planning, jamais nettoyé).
+function lancerTelechargements(items, panne = null) {
+  itemsEnAttente = { items, panne };
   if (telechargementsEnCours) return;
 
   telechargementsEnCours = true;
   (async () => {
     try {
       while (itemsEnAttente) {
-        const lot = itemsEnAttente;
+        const { items: lot, panne: contenuPanne } = itemsEnAttente;
         itemsEnAttente = null;
-        await telechargerLot(lot);
+        await telechargerLot(lot, contenuPanne);
       }
     } finally {
       telechargementsEnCours = false;
@@ -186,12 +187,18 @@ function lancerTelechargements(items) {
   })().catch((err) => logger.error(`Erreur téléchargements : ${err.message}`));
 }
 
-async function telechargerLot(items) {
+async function telechargerLot(items, panne = null) {
   const itemsFichiers = items.filter((i) => TYPES_TELECHARGEABLES.has(i.media?.type));
+  // Le contenu de panne est traité comme un média de plus, en dernier
+  if (panne && TYPES_TELECHARGEABLES.has(panne.type)) itemsFichiers.push({ media: panne });
 
-  const filenamesActifs = itemsFichiers.map((i) => i.media.filename);
-  const nbNettoyes = cache.nettoyerMediasObsoletes(filenamesActifs);
-  if (nbNettoyes > 0) logger.info(`Cache nettoyé : ${nbNettoyes} média(s) obsolète(s)`);
+  // Nettoyage seulement quand un planning est en cours (comme avant) : un créneau
+  // vide, la nuit par exemple, ne doit pas effacer les médias du lendemain.
+  if (items.length) {
+    const filenamesActifs = itemsFichiers.map((i) => i.media.filename);
+    const nbNettoyes = cache.nettoyerMediasObsoletes(filenamesActifs);
+    if (nbNettoyes > 0) logger.info(`Cache nettoyé : ${nbNettoyes} média(s) obsolète(s)`);
+  }
 
   const manquants = [...new Map(
     itemsFichiers.filter((i) => !cache.mediaExiste(i.media.filename)).map((i) => [i.media.filename, i.media])
@@ -220,10 +227,10 @@ async function telechargerLot(items) {
 
 // Bilan des médias à télécharger du planning en cours, pour le portail :
 // { total, prets, enCours: { nom, pourcent } | null, echecs: [{ nom }] }.
-function etatContenus(items) {
-  const fichiers = [...new Map(
-    items.filter((i) => TYPES_TELECHARGEABLES.has(i.media?.type)).map((i) => [i.media.filename, i.media])
-  ).values()];
+function etatContenus(items, panne = null) {
+  const medias = items.filter((i) => TYPES_TELECHARGEABLES.has(i.media?.type)).map((i) => i.media);
+  if (panne && TYPES_TELECHARGEABLES.has(panne.type)) medias.push(panne);
+  const fichiers = [...new Map(medias.map((m) => [m.filename, m])).values()];
   const nom = (m) => String(m.nom || m.filename).slice(0, 255);
   const pret = (m) => cache.mediaExiste(m.filename);
 
